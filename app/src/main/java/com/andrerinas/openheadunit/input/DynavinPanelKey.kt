@@ -1,11 +1,11 @@
 package com.andrerinas.openheadunit.input
 
 import android.view.KeyEvent
+import java.util.Locale
 
 /**
- * Keys of Dynavin head units (PX30, D9). DynavinService turns MCU keys into the broadcast [ACTION]
- * with an int [EXTRA_KEYCODE]; the stock menu app only forwards them to ZLink. Names are from an
- * Audi MMI 3G panel. The knob joystick reports the same codes as the four corner keys.
+ * Keys of Dynavin units (PX30, D9). The vendor service sends a panel key as [ACTION] with an int
+ * [EXTRA_KEYCODE], on release only. The knob joystick arrives as MCU frames instead ([mcuKey]).
  */
 object DynavinPanelKey {
 
@@ -16,6 +16,7 @@ object DynavinPanelKey {
     const val VIRTUAL_BASE = 5000
     private val VIRTUAL_RANGE = VIRTUAL_BASE until (VIRTUAL_BASE + 1000)
 
+    // Names from an Audi MMI 3G panel. The joystick reports the same codes as the four corner keys.
     private val NAMES = mapOf(
         305 to "NAV",
         316 to "RADIO",
@@ -32,7 +33,7 @@ object DynavinPanelKey {
         381 to "Knob left",
     )
 
-    /** Sent while the virtual key has no keymap entry; SOFT_LEFT/RIGHT become rotary scroll. */
+    /** Sent while the virtual key has no binding; SOFT_LEFT and SOFT_RIGHT scroll the rotary list. */
     private val DEFAULTS = mapOf(
         340 to KeyEvent.KEYCODE_DPAD_CENTER,
         376 to KeyEvent.KEYCODE_DPAD_UP,
@@ -43,25 +44,36 @@ object DynavinPanelKey {
         381 to KeyEvent.KEYCODE_SOFT_LEFT,
     )
 
-    /** Raw MCU key in `E_ProtOS_Key` frames → Dynavin code. These come on press; the MCU drops the joystick releases. */
-    val MCU_KEYS = mapOf(240 to 376, 241 to 377, 242 to 378, 243 to 379)
-
-    /** Codes taken from MCU frames while CarDynavinMcuReceiver listens, so the broadcast copy is ignored. */
-    @Volatile var mcuKeysActive = false
+    /** Raw MCU key in an `E_ProtOS_Key` frame to its Dynavin code. These come on press only. */
+    private val MCU_KEYS = mapOf(240 to 376, 241 to 377, 242 to 378, 243 to 379)
 
     fun toKeyCode(dynavinCode: Int): Int = VIRTUAL_BASE + dynavinCode
 
-    fun defaultKeyCode(dynavinCode: Int): Int? = DEFAULTS[dynavinCode]
+    /** The Dynavin code in an MCU key frame, or null for a frame that is not a joystick key. */
+    fun mcuKey(frame: ByteArray?): Int? {
+        if (frame == null || frame.size <= 4) return null
+        return MCU_KEYS[frame[4].toInt() and 0xFF]
+    }
 
-    /** The key to send: the keymap entry for the virtual key if there is one, else the default, else the virtual key. */
-    fun keyFor(keyCodes: Map<Int, Int>, dynavinCode: Int): Int {
+    /**
+     * A knob detent is its own press, so a fast turn keeps every step. Other keys go on with no
+     * identity, so a firmware copy of one merges in the debounce.
+     */
+    fun isKnobTurn(dynavinCode: Int): Boolean = dynavinCode == 380 || dynavinCode == 381
+
+    /** The broadcast copy of a key the MCU frames already delivered. */
+    fun isMcuKey(dynavinCode: Int): Boolean = dynavinCode in MCU_KEYS.values
+
+    /** A bound virtual key goes on as itself, so its binding matches. Else the default, else the virtual key. */
+    fun sendCode(dynavinCode: Int, bindings: Map<Int, InputAction>): Int {
         val virtual = toKeyCode(dynavinCode)
-        return if (keyCodes.containsValue(virtual)) virtual else defaultKeyCode(dynavinCode) ?: virtual
+        if (bindings[virtual].let { it != null && it != InputAction.None }) return virtual
+        return DEFAULTS[dynavinCode] ?: virtual
     }
 
     fun label(keyCode: Int): String? {
         if (keyCode !in VIRTUAL_RANGE) return null
         val code = keyCode - VIRTUAL_BASE
-        return "Dynavin ${NAMES[code] ?: "key"} ($code)"
+        return String.format(Locale.US, "Dynavin %s (%d)", NAMES[code] ?: "key", code)
     }
 }

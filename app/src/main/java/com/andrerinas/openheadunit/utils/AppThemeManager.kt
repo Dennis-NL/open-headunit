@@ -35,6 +35,7 @@ class AppThemeManager(
     private var isSensorRegistered = false
     private var isObserverRegistered = false
     private var isCarSignalObserverRegistered = false
+    private var isThemeSignalObserverRegistered = false
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -64,6 +65,13 @@ class AppThemeManager(
 
     private val dynavinIllReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            update(debounce = false)
+        }
+    }
+
+    // The unit's own theme key flips once per switch: apply it immediately.
+    private val themeSignalObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
             update(debounce = false)
         }
     }
@@ -111,6 +119,10 @@ class AppThemeManager(
             try { context.unregisterReceiver(dynavinIllReceiver) } catch (e: Exception) {}
             isCarSignalObserverRegistered = false
         }
+        if (isThemeSignalObserverRegistered) {
+            context.contentResolver.unregisterContentObserver(themeSignalObserver)
+            isThemeSignalObserverRegistered = false
+        }
         handler.removeCallbacks(debounceRunnable)
     }
 
@@ -148,6 +160,22 @@ class AppThemeManager(
                 context.contentResolver.unregisterContentObserver(brightnessObserver)
                 isObserverRegistered = false
             }
+        }
+
+        if (theme == Settings.AppTheme.SYSTEM_SIGNAL) {
+            if (!isThemeSignalObserverRegistered) {
+                settings.themeSignalProfile?.let { profile ->
+                    try {
+                        context.contentResolver.registerContentObserver(profile.uri(), false, themeSignalObserver)
+                        isThemeSignalObserverRegistered = true
+                    } catch (e: Exception) {
+                        AppLog.w("AppThemeManager: cannot observe ${profile.key}: ${e.message}")
+                    }
+                }
+            }
+        } else if (isThemeSignalObserverRegistered) {
+            context.contentResolver.unregisterContentObserver(themeSignalObserver)
+            isThemeSignalObserverRegistered = false
         }
 
         if (theme == Settings.AppTheme.CAR_SIGNAL) {
@@ -229,6 +257,16 @@ class AppThemeManager(
                     AppLog.w("AppThemeManager: CAR_SIGNAL key 'car_mode' not present; treating as day")
                     isNight = lastEmittedNight ?: false
                 }
+            }
+            Settings.AppTheme.SYSTEM_SIGNAL -> {
+                val profile = settings.themeSignalProfile
+                val value = profile?.read(context.contentResolver)
+                // A value the profile does not know falls back to the wallpaper's dark-theme hint,
+                // then to what is showing now.
+                val resolved = profile?.resolve(value)
+                    ?: ThemeSignalProfile.wallpaperIsDark(context).takeIf { profile != null }
+                isNight = resolved ?: lastEmittedNight ?: false
+                AppLog.d("AppThemeManager: SYSTEM_SIGNAL key=${profile?.key} value=$value resolved=$resolved isNight=$isNight")
             }
             Settings.AppTheme.AUTO_SUNRISE -> {
                 nightModeCalculator = NightMode(settings, true)
